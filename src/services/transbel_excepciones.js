@@ -6,7 +6,7 @@ const {
   mapCatalogo,
   dedupeExcepciones,
   isValidReferenciaCliente,
-  isAnticipadaIMA,
+  isAnticipada,
   requiereExcepcion,
   buildAuditPayload,
 } = require("./transbel_excepciones_core");
@@ -53,13 +53,37 @@ async function recordAudit({
   }
 }
 
+async function attachPatronIds(rows) {
+  if (!Array.isArray(rows) || rows.length === 0) return rows;
+  const ids = [...new Set(rows.map((r) => r.operacionId))];
+  const pool = await getPool();
+  const request = pool.request();
+  const placeholders = ids.map((id, index) => {
+    request.input(`id${index}`, sql.Int, id);
+    return `@id${index}`;
+  });
+  const result = await request.query(
+    `SELECT OperacionId, PatronId
+       FROM dbo.CME_Operacion WITH(NOLOCK)
+      WHERE OperacionId IN (${placeholders.join(",")})`
+  );
+  const patronById = new Map(
+    result.recordset.map((r) => [r.OperacionId, r.PatronId == null ? null : Number(r.PatronId)])
+  );
+  return rows.map((row) => ({
+    ...row,
+    patronId: patronById.get(row.operacionId) ?? null,
+  }));
+}
+
 async function listPorTipo(estadoId) {
   const pool = await getPool();
   const request = pool.request();
   request.input("estadoId", sql.VarChar(10), estadoId);
   request.input("usuarioId", sql.Int, null);
   const result = await request.execute("dbo.SP_CME_GetExcepcionesClienteTransbel");
-  return dedupeExcepciones(result.recordset.map(mapExcepcion));
+  const rows = dedupeExcepciones(result.recordset.map(mapExcepcion));
+  return attachPatronIds(rows);
 }
 
 async function listPendientesConIgnorados() {
@@ -434,10 +458,10 @@ async function procesarPendiente({ operacionId, usuario }) {
         404
       );
     }
-    const esIMA = isAnticipadaIMA(row.patron);
-    if (requiereExcepcion(row.diferencia, row.excepcionId, esIMA)) {
+    const esAnticipada = isAnticipada(row.patronId);
+    if (requiereExcepcion(row.requiereEx, row.excepcionId)) {
       throw new TransbelExcepcionError(
-        "Debe asignar una excepcion antes de procesar (mas de 3 dias)",
+        "Debe asignar una excepcion antes de procesar (RequiereEx = SI)",
         409
       );
     }
@@ -460,7 +484,7 @@ async function procesarPendiente({ operacionId, usuario }) {
         diferencia: row.diferencia,
         finalizado: finalizado.finalizado,
         yaFinalizado: finalizado.yaFinalizado,
-        esAnticipadaIMA: esIMA,
+        esAnticipada,
       },
     });
 
@@ -469,7 +493,7 @@ async function procesarPendiente({ operacionId, usuario }) {
       estadoId: finalizado.estadoId,
       finalizado: finalizado.finalizado,
       yaFinalizado: finalizado.yaFinalizado,
-      esAnticipadaIMA: esIMA,
+      esAnticipada,
     };
   } catch (err) {
     await recordAudit({

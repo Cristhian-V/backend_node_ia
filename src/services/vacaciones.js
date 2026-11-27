@@ -2,6 +2,8 @@ const pool = require("../db");
 const { getPool, sql } = require("../db_sqlserver");
 const core = require("./vacaciones_core");
 
+const GESTION_MINIMA = 2026;
+
 class VacacionesError extends Error {
   constructor(message, status = 400) {
     super(message);
@@ -46,10 +48,14 @@ function asDateOrNull(value, field = "fecha") {
 }
 
 function normalizeGestion(value) {
+  const current = Math.max(new Date().getFullYear(), GESTION_MINIMA);
+  if (value == null || value === "") return current;
   const n = Number(value);
-  const current = new Date().getFullYear();
   if (!Number.isInteger(n)) return current;
-  if (n < 2000 || n > 2100) throw new VacacionesError("Gestion invalida");
+  if (n < GESTION_MINIMA) {
+    throw new VacacionesError(`La gestión mínima es ${GESTION_MINIMA}`, 400);
+  }
+  if (n > 2100) throw new VacacionesError("Gestión inválida");
   return n;
 }
 
@@ -92,7 +98,9 @@ async function getSaldosIniciales() {
   const result = await pool.query(
     `SELECT usuario_id, gestion, dias_corresponden, dias_pendientes, dias_pagados, notas
        FROM core.vac_saldos_iniciales
-      ORDER BY usuario_id, gestion`
+      WHERE gestion >= $1
+      ORDER BY usuario_id, gestion`,
+    [GESTION_MINIMA]
   );
   return result.rows.map((row) => ({
     usuarioId: Number(row.usuario_id),
@@ -105,12 +113,15 @@ async function getSaldosIniciales() {
 }
 
 async function getAjustes(desde, hasta) {
+  const start = Math.max(Number(desde), GESTION_MINIMA);
+  const end = Math.max(Number(hasta), GESTION_MINIMA);
+  if (start > end) return [];
   const result = await pool.query(
     `SELECT id, usuario_id, gestion, dias, tipo, motivo
        FROM core.vac_ajustes
       WHERE gestion BETWEEN $1 AND $2
       ORDER BY usuario_id, gestion, id`,
-    [Number(desde), Number(hasta)]
+    [start, end]
   );
   return result.rows.map((row) => ({
     id: Number(row.id),
@@ -146,15 +157,16 @@ async function getPlanes(gestion) {
 }
 
 async function getPlanEstado(gestion) {
+  const g = normalizeGestion(gestion);
   const result = await pool.query(
     `SELECT gestion, estado, bloqueado_por,
             TO_CHAR(bloqueado_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS bloqueado_at
        FROM core.vac_plan_estado
       WHERE gestion = $1`,
-    [Number(gestion)]
+    [g]
   );
   if (result.rows.length === 0) {
-    return { gestion: Number(gestion), estado: "borrador", bloqueadoPor: null, bloqueadoAt: null };
+    return { gestion: g, estado: "borrador", bloqueadoPor: null, bloqueadoAt: null };
   }
   const row = result.rows[0];
   return {
@@ -194,7 +206,8 @@ async function getFeriadosRango(desde, hasta) {
 }
 
 async function getFeriados(gestion) {
-  return getFeriadosRango(gestion, gestion);
+  const g = normalizeGestion(gestion);
+  return getFeriadosRango(g, g);
 }
 
 async function getOverrides() {
@@ -828,6 +841,9 @@ async function listAjustes(usuarioId, gestion) {
   if (gestion) {
     params.push(normalizeGestion(gestion));
     where.push(`gestion = $${params.length}`);
+  } else {
+    params.push(GESTION_MINIMA);
+    where.push(`gestion >= $${params.length}`);
   }
   const result = await pool.query(
     `SELECT id, usuario_id, gestion, dias, tipo, motivo, created_at
@@ -983,7 +999,8 @@ async function generarCronograma(gestion, userId, confirmar = false) {
       orden: index,
     }));
 
-  const anteriores = await getPlanes(g - 1);
+  const previousGestion = g > GESTION_MINIMA ? g - 1 : null;
+  const anteriores = previousGestion ? await getPlanes(previousGestion) : [];
   const planesAnteriores = {};
   for (const bloque of anteriores) {
     if (!planesAnteriores[bloque.usuarioId]) planesAnteriores[bloque.usuarioId] = [];
@@ -1202,8 +1219,8 @@ async function recalcularCorresponden(usuarioId, gestion, userId) {
     throw new VacacionesError("El funcionario no tiene fecha de ingreso configurada", 400);
   }
   const inicial = await pool.query(
-    "SELECT gestion FROM core.vac_saldos_iniciales WHERE usuario_id = $1 ORDER BY gestion LIMIT 1",
-    [id]
+    "SELECT gestion FROM core.vac_saldos_iniciales WHERE usuario_id = $1 AND gestion >= $2 ORDER BY gestion LIMIT 1",
+    [id, GESTION_MINIMA]
   );
   const targetGestion = inicial.rows.length > 0 ? Number(inicial.rows[0].gestion) : g;
   const dias = core.diasCorrespondenParaGestion(fechaIngreso, targetGestion);
@@ -1292,6 +1309,9 @@ async function crearDiaTomado(body, userId, userEmail) {
   if (fechaHasta < fechaDesde) {
     throw new VacacionesError("La fecha hasta no puede ser anterior a la fecha desde");
   }
+  if (Number(fechaDesde.slice(0, 4)) < GESTION_MINIMA) {
+    throw new VacacionesError("La fecha desde debe ser de 2026 o posterior", 400);
+  }
   const comentario = body.comentarios == null ? "" : String(body.comentarios).trim();
   if (comentario.length > 300) {
     throw new VacacionesError("El comentario no puede superar los 300 caracteres");
@@ -1375,6 +1395,9 @@ async function crearDiaTomado(body, userId, userEmail) {
 async function crearFeriado(body) {
   const fecha = asDateOrNull(body.fecha, "fecha");
   if (!fecha) throw new VacacionesError("La fecha es obligatoria");
+  if (Number(fecha.slice(0, 4)) < GESTION_MINIMA) {
+    throw new VacacionesError("La fecha del feriado debe ser de 2026 o posterior", 400);
+  }
   const descripcion = body.descripcion == null ? null : String(body.descripcion);
   const ambito = String(body.ambito || "nacional");
   if (!["nacional", "departamental"].includes(ambito)) throw new VacacionesError("Ambito invalido");

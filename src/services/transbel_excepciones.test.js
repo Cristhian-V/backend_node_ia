@@ -8,7 +8,7 @@ const {
   mapCatalogo,
   dedupeExcepciones,
   isValidReferenciaCliente,
-  isAnticipadaIMA,
+  isAnticipada,
   requiereExcepcion,
   buildAuditPayload,
 } = require("./transbel_excepciones_core");
@@ -162,28 +162,24 @@ test("isValidReferenciaCliente exige 180 + 6 digitos exactos", () => {
   assert.equal(isValidReferenciaCliente(""), false);
 });
 
-test("isAnticipadaIMA detecta el patron IMA", () => {
-  assert.equal(isAnticipadaIMA("IMA 4"), true);
-  assert.equal(isAnticipadaIMA("ima 4"), true);
-  assert.equal(isAnticipadaIMA("  IMA 4 "), true);
-  assert.equal(isAnticipadaIMA("IM 4"), false);
-  assert.equal(isAnticipadaIMA("IMI 4"), false);
-  assert.equal(isAnticipadaIMA("EX 1"), false);
-  assert.equal(isAnticipadaIMA(null), false);
+test("isAnticipada detecta PatronId 2 (IMI 4) y 3 (IMA 4)", () => {
+  assert.equal(isAnticipada(2), true);
+  assert.equal(isAnticipada(3), true);
+  assert.equal(isAnticipada("2"), true);
+  assert.equal(isAnticipada("3"), true);
+  assert.equal(isAnticipada(1), false);
+  assert.equal(isAnticipada(4), false);
+  assert.equal(isAnticipada(7), false);
+  assert.equal(isAnticipada(null), false);
 });
 
-test("requiereExcepcion exige excepcion solo con mas de 3 dias y sin asignar", () => {
-  assert.equal(requiereExcepcion(4, null), true);
-  assert.equal(requiereExcepcion(3, null), false);
-  assert.equal(requiereExcepcion(2, null), false);
+test("requiereExcepcion usa RequiereEx del SP como Integgre", () => {
+  assert.equal(requiereExcepcion("SI", null), true);
+  assert.equal(requiereExcepcion(" si ", null), true);
+  assert.equal(requiereExcepcion("SI", "AA01"), false);
+  assert.equal(requiereExcepcion("NO", null), false);
+  assert.equal(requiereExcepcion("", null), false);
   assert.equal(requiereExcepcion(null, null), false);
-  assert.equal(requiereExcepcion(5, "AA01"), false);
-});
-
-test("requiereExcepcion no exige excepcion para IMA anticipada", () => {
-  assert.equal(requiereExcepcion(5, null, true), false);
-  assert.equal(requiereExcepcion(5, null, false), true);
-  assert.equal(requiereExcepcion(10, "AA01", true), false);
 });
 
 test("buildAuditPayload arma el payload de auditoria", () => {

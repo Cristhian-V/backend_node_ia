@@ -25,6 +25,7 @@ function mapExcepcion(row) {
     operacionId: row.OperacionId,
     cliente: row.Cliente || "",
     patron: row.Patron || "",
+    patronId: row.PatronId == null ? null : Number(row.PatronId),
     nroDui: row.NroDUI || "",
     nroEmbarque: row.NroEmbarque || "",
     imagen: row.Imagen || "",
@@ -116,13 +117,17 @@ function isValidReferenciaCliente(value) {
   return REFERENCIA_CLIENTE_RE.test(ref);
 }
 
-function isAnticipadaIMA(patron) {
-  return /^IMA\b/i.test(String(patron || "").trim());
+function isAnticipada(patronId) {
+  const id = Number(patronId);
+  return id === 2 || id === 3;
 }
 
-function requiereExcepcion(diferencia, excepcionId, esAnticipadaIMA = false) {
-  if (esAnticipadaIMA) return false;
-  return diferencia != null && Number(diferencia) > 3 && !excepcionId;
+function requiereExcepcion(requiereEx, excepcionId) {
+  return (
+    String(requiereEx == null ? "" : requiereEx)
+      .trim()
+      .toUpperCase() === "SI" && !excepcionId
+  );
 }
 
 function buildAuditPayload({
@@ -151,7 +156,7 @@ module.exports = {
   mapCatalogo,
   dedupeExcepciones,
   isValidReferenciaCliente,
-  isAnticipadaIMA,
+  isAnticipada,
   requiereExcepcion,
   buildAuditPayload,
 };

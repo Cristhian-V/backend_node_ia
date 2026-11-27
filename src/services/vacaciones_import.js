@@ -346,7 +346,7 @@ async function previewImport(buffer) {
     return { ...row, categoria: mapearCategoria(row.cargo), ...match };
   });
   const planes = [];
-  for (const gestion of [2025, 2026]) {
+  for (const gestion of [2026]) {
     for (const plan of parseCronograma(workbook, gestion)) {
       const match = elegirUsuario(findMatches(plan.nombreNorm, null, directory), null);
       planes.push({ ...plan, ...match });
@@ -418,7 +418,7 @@ async function applyImport(payload, userId, archivoHash = null) {
     for (const row of planes) {
       const usuarioId = Number(row.usuarioId);
       const gestion = Number(row.gestion);
-      if (!Number.isInteger(usuarioId) || usuarioId <= 0 || !Number.isInteger(gestion)) {
+      if (!Number.isInteger(usuarioId) || usuarioId <= 0 || !Number.isInteger(gestion) || gestion < 2026) {
         errores.push(`Plan sin usuario o gestión: ${row.nombreRaw || row.nombreNorm}`);
         continue;
       }
