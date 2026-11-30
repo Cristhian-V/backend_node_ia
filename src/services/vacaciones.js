@@ -140,7 +140,7 @@ async function getPlanes(gestion) {
             TO_CHAR(fecha_hasta, 'YYYY-MM-DD') AS fecha_hasta,
             dias_planificados, origen, notas
        FROM core.vac_planes
-      WHERE gestion = $1
+      WHERE gestion = $1 AND EXTRACT(YEAR FROM fecha_desde) = $1
       ORDER BY fecha_desde, id`,
     [Number(gestion)]
   );
@@ -540,7 +540,7 @@ function calcularFuncionario(ctx, rosterRow) {
     pagados: core.round2(row.pagados),
     ajustes: core.round2(row.ajustes),
     planificado,
-    porPlanificar: core.round2(row.disponible - planificado),
+    porPlanificar: core.round2(row.saldoCierre - planificado),
     saldoCierre: core.round2(row.saldoCierre),
     estadoColor: core.colorPorSaldo(row.arrastre, tieneFecha, tieneSaldoInicial),
     saldoInicial: initialRow
@@ -581,13 +581,24 @@ async function getCronograma(gestion) {
   const ctx = await loadContext(gestion);
   const funcionarios = ctx.rosterActivos.map((row) => calcularFuncionario(ctx, row));
   funcionarios.sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
-  const bloques = core.asignarCeldas(
-    funcionarios,
-    bloquesConColor(funcionarios, ctx.planes)
-  );
   const licenciasGestion = ctx.licencias.filter(
     (l) => Number(String(l.fechaDesde).slice(0, 4)) === ctx.gestion
   );
+  const fechasTomadas = core.fechasTomadasPorUsuario({
+    licencias: licenciasGestion,
+    feriados: ctx.feriadosDescuenta,
+    overrides: ctx.overrides,
+  });
+  const bloques = core.asignarCeldas(
+    funcionarios,
+    bloquesConColor(funcionarios, ctx.planes),
+    { fechasTomadas, feriados: ctx.feriadosDescuenta }
+  );
+  const fueraDePlan = core.resumirFueraPlan({
+    funcionarios,
+    bloques,
+    fechasTomadas,
+  });
   const conflictos = core.detectarConflictos({
     bloques,
     licencias: licenciasGestion,
@@ -601,6 +612,7 @@ async function getCronograma(gestion) {
     funcionarios,
     bloques,
     conflictos,
+    fueraDePlan,
     categorias: ctx.categorias,
     feriados: ctx.feriados.filter((f) => Number(String(f.fecha).slice(0, 4)) === ctx.gestion),
   };
@@ -888,6 +900,7 @@ async function getBloque(id) {
     diasPlanificados: Number(result.rows[0].dias_planificados),
     origen: result.rows[0].origen,
     notas: result.rows[0].notas || null,
+    celdas: [],
   };
 }
 
@@ -916,6 +929,27 @@ async function validarSolapamiento(usuarioId, gestion, fechaDesde, fechaHasta, e
   }
 }
 
+async function validarLimitePlan(usuarioId, gestion, diasNuevos, diasExistentes = 0) {
+  const ctx = await loadContext(gestion);
+  const rosterRow = ctx.rosterActivos.find((row) => row.usuarioId === Number(usuarioId));
+  if (!rosterRow) throw new VacacionesError("Funcionario no encontrado en el roster", 404);
+  const funcionario = calcularFuncionario(ctx, rosterRow);
+  const evaluacion = core.evaluarLimitePlanificacion({
+    saldoCierre: funcionario.saldoCierre,
+    planificadoActual: funcionario.planificado,
+    diasExistentes,
+    diasNuevos,
+  });
+  if (evaluacion.bloqueado) {
+    throw new VacacionesError(
+      `El plan supera el saldo pendiente (${evaluacion.limite} días). ` +
+        `Planificado actual: ${evaluacion.planificadoActual}; intento: ${evaluacion.propuesto}.`,
+      409
+    );
+  }
+  return evaluacion;
+}
+
 async function crearBloque(body, userId) {
   const usuarioId = asInt(body.usuarioId ?? body.usuario_id, "usuarioId");
   const gestion = normalizeGestion(body.gestion);
@@ -924,11 +958,15 @@ async function crearBloque(body, userId) {
   const fechaHasta = asDateOrNull(body.fechaHasta ?? body.fecha_hasta, "fecha hasta");
   if (!fechaDesde || !fechaHasta) throw new VacacionesError("Las fechas son obligatorias");
   if (fechaHasta < fechaDesde) throw new VacacionesError("La fecha hasta no puede ser anterior a la fecha desde");
+  if (Number(fechaDesde.slice(0, 4)) !== gestion) {
+    throw new VacacionesError("La fecha desde debe pertenecer a la gestión del plan", 400);
+  }
   const feriados = await getFeriados(gestion);
   const feriadosDescuenta = feriados.filter((f) => f.descuenta).map((f) => f.fecha);
   const dias = body.diasPlanificados == null
     ? core.contarDiasHabiles(fechaDesde, fechaHasta, feriadosDescuenta)
     : asNumber(body.diasPlanificados, "dias planificados", { min: 0 });
+  await validarLimitePlan(usuarioId, gestion, dias);
   await validarSolapamiento(usuarioId, gestion, fechaDesde, fechaHasta);
   const notas = body.notas == null ? null : String(body.notas);
   const result = await pool.query(
@@ -952,11 +990,15 @@ async function editarBloque(id, body, userId) {
     : existing.fechaHasta;
   if (!fechaDesde || !fechaHasta) throw new VacacionesError("Las fechas son obligatorias");
   if (fechaHasta < fechaDesde) throw new VacacionesError("La fecha hasta no puede ser anterior a la fecha desde");
+  if (Number(fechaDesde.slice(0, 4)) !== existing.gestion) {
+    throw new VacacionesError("La fecha desde debe pertenecer a la gestión del plan", 400);
+  }
   const feriados = await getFeriados(existing.gestion);
   const feriadosDescuenta = feriados.filter((f) => f.descuenta).map((f) => f.fecha);
   const dias = body.diasPlanificados == null
     ? core.contarDiasHabiles(fechaDesde, fechaHasta, feriadosDescuenta)
     : asNumber(body.diasPlanificados, "dias planificados", { min: 0 });
+  await validarLimitePlan(existing.usuarioId, existing.gestion, dias, existing.diasPlanificados);
   await validarSolapamiento(existing.usuarioId, existing.gestion, fechaDesde, fechaHasta, existing.id);
   const notas = body.notas == null ? existing.notas : String(body.notas);
   await pool.query(
@@ -990,12 +1032,12 @@ async function generarCronograma(gestion, userId, confirmar = false) {
   const ctx = await loadContext(g);
   const funcionarios = ctx.rosterActivos
     .map((row) => calcularFuncionario(ctx, row))
-    .filter((f) => f.fechaIngreso && f.disponible > 0)
+    .filter((f) => f.fechaIngreso && f.saldoCierre > 0)
     .map((f, index) => ({
       usuarioId: f.usuarioId,
       nombre: f.nombre,
       fechaIngreso: f.fechaIngreso,
-      disponible: f.disponible,
+      saldoCierre: f.saldoCierre,
       orden: index,
     }));
 

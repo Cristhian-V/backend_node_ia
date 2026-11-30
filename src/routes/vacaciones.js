@@ -39,6 +39,7 @@ const {
   upsertFuncionario,
 } = require("../services/vacaciones");
 const { applyImport, previewImport } = require("../services/vacaciones_import");
+const { generarExcelCronograma } = require("../services/vacaciones_excel");
 
 const router = Router();
 
@@ -224,6 +225,19 @@ router.get(
   "/cronograma",
   handle(async (req, res) => {
     return res.json(await getCronograma(req.query.gestion));
+  })
+);
+
+router.get(
+  "/cronograma/excel",
+  handle(async (req, res) => {
+    const { buffer, filename } = await generarExcelCronograma(req.query.gestion);
+    res.setHeader(
+      "Content-Type",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    );
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    return res.send(buffer);
   })
 );
 

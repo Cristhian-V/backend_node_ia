@@ -13,8 +13,11 @@ const {
   detectarConflictos,
   diasCorresponden,
   diasCorrespondenParaGestion,
+  evaluarLimitePlanificacion,
+  fechasTomadasPorUsuario,
   generarPropuesta,
   referenciaGestion,
+  resumirFueraPlan,
   solapamientoDiasHabiles,
 } = require("./vacaciones_core");
 
@@ -104,6 +107,66 @@ test("genera bloques de hasta 15 dias que cubren los disponibles", () => {
   );
 });
 
+test("la propuesta usa el saldo de cierre y no el disponible bruto", () => {
+  const { bloques } = generarPropuesta({
+    gestion: 2026,
+    funcionarios: [
+      {
+        usuarioId: 1,
+        nombre: "Cristhian Vargas",
+        fechaIngreso: "2019-12-01",
+        disponible: 20,
+        saldoCierre: 17,
+      },
+    ],
+    grupos: [],
+  });
+  assert.equal(bloques.reduce((sum, b) => sum + b.diasPlanificados, 0), 17);
+});
+
+test("el limite no bloquea reducciones ni ediciones sin aumento", () => {
+  const excedido = evaluarLimitePlanificacion({
+    saldoCierre: 17,
+    planificadoActual: 20,
+    diasExistentes: 10,
+    diasNuevos: 9,
+  });
+  assert.equal(excedido.bloqueado, false);
+
+  const mismo = evaluarLimitePlanificacion({
+    saldoCierre: 17,
+    planificadoActual: 20,
+    diasExistentes: 10,
+    diasNuevos: 10,
+  });
+  assert.equal(mismo.bloqueado, false);
+
+  const aumento = evaluarLimitePlanificacion({
+    saldoCierre: 17,
+    planificadoActual: 20,
+    diasExistentes: 10,
+    diasNuevos: 11,
+  });
+  assert.equal(aumento.bloqueado, true);
+});
+
+test("el limite bloquea altas y aumentos por encima del saldo pendiente", () => {
+  const permitido = evaluarLimitePlanificacion({
+    saldoCierre: 17,
+    planificadoActual: 0,
+    diasNuevos: 17,
+  });
+  assert.equal(permitido.bloqueado, false);
+
+  const rechazado = evaluarLimitePlanificacion({
+    saldoCierre: 17,
+    planificadoActual: 0,
+    diasNuevos: 18,
+  });
+  assert.equal(rechazado.bloqueado, true);
+  assert.equal(rechazado.limite, 17);
+});
+
 test("detecta conflicto de grupo en dias habiles y no en domingo", () => {
   const grupos = [{ id: 1, nombre: "Cliente A", miembros: [1, 2] }];
   const conflicto = detectarConflictos({
@@ -160,32 +223,113 @@ test("la antiguedad mostrada tambien usa el 31/12 de la gestion anterior", () =>
 });
 
 
-test("asigna celdas tomadas y pagadas en orden cronologico", () => {
+test("asigna celdas verdes solo cuando la licencia coincide con la fecha planificada", () => {
   const bloques = [
-    { id: 1, usuarioId: 1, fechaDesde: "2027-01-01", diasPlanificados: 10 },
-    { id: 2, usuarioId: 1, fechaDesde: "2027-07-01", diasPlanificados: 10 },
+    { id: 1, usuarioId: 1, fechaDesde: "2027-01-04", fechaHasta: "2027-01-08", diasPlanificados: 5 },
   ];
-  const result = asignarCeldas([{ usuarioId: 1, tomado: 5, pagados: 2, ajustes: 0 }], bloques);
+  const result = asignarCeldas(
+    [{ usuarioId: 1, tomado: 2, pagados: 0, ajustes: 0 }],
+    bloques,
+    {
+      licencias: [
+        { id: 10, usuarioId: 1, fechaDesde: "2027-01-05", fechaHasta: "2027-01-06" },
+      ],
+    }
+  );
   assert.deepEqual(result[0].celdas, [
-    "tomado", "tomado", "tomado", "tomado", "tomado",
-    "pagado", "pagado", "pendiente", "pendiente", "pendiente",
+    { fecha: "2027-01-04", estado: "pendiente" },
+    { fecha: "2027-01-05", estado: "tomado" },
+    { fecha: "2027-01-06", estado: "tomado" },
+    { fecha: "2027-01-07", estado: "pendiente" },
+    { fecha: "2027-01-08", estado: "pendiente" },
   ]);
-  assert.equal(result[1].celdas.filter((c) => c === "pendiente").length, 10);
 });
 
-test("los ajustes positivos suman dias tomados", () => {
+test("asigna pagados a las celdas restantes en orden cronologico", () => {
   const result = asignarCeldas(
-    [{ usuarioId: 1, tomado: 3, pagados: 0, ajustes: 2 }],
-    [{ id: 1, usuarioId: 1, fechaDesde: "2027-01-01", diasPlanificados: 10 }]
+    [{ usuarioId: 1, tomado: 1, pagados: 2, ajustes: 0 }],
+    [{ id: 1, usuarioId: 1, fechaDesde: "2027-01-04", fechaHasta: "2027-01-08", diasPlanificados: 5 }],
+    {
+      licencias: [
+        { id: 10, usuarioId: 1, fechaDesde: "2027-01-05", fechaHasta: "2027-01-05" },
+      ],
+    }
   );
-  assert.equal(result[0].celdas.filter((c) => c === "tomado").length, 5);
+  assert.deepEqual(result[0].celdas.map((c) => c.estado), [
+    "pagado", "tomado", "pagado", "pendiente", "pendiente",
+  ]);
 });
 
-test("si tomados y pagados superan el plan, todas las celdas quedan llenas", () => {
+test("los ajustes no se pintan como dias tomados", () => {
   const result = asignarCeldas(
-    [{ usuarioId: 1, tomado: 25, pagados: 5, ajustes: 0 }],
-    [{ id: 1, usuarioId: 1, fechaDesde: "2027-01-01", diasPlanificados: 10 }]
+    [{ usuarioId: 1, tomado: 0, pagados: 0, ajustes: 2 }],
+    [{ id: 1, usuarioId: 1, fechaDesde: "2027-01-04", fechaHasta: "2027-01-08", diasPlanificados: 5 }]
   );
-  assert.equal(result[0].celdas.length, 10);
-  assert.equal(result[0].celdas.filter((c) => c === "pendiente").length, 0);
+  assert.equal(result[0].celdas.filter((c) => c.estado === "tomado").length, 0);
+});
+
+test("marca como fuera de plan los dias tomados que no coinciden con ningun bloque", () => {
+  const funcionarios = [{ usuarioId: 1, nombre: "Cristhian Vargas" }];
+  const bloques = [
+    { id: 1, usuarioId: 1, fechaDesde: "2027-01-04", fechaHasta: "2027-01-08", diasPlanificados: 5 },
+  ];
+  const licencias = [
+    { id: 10, usuarioId: 1, fechaDesde: "2027-01-11", fechaHasta: "2027-01-12" },
+  ];
+  const fechasTomadas = fechasTomadasPorUsuario({ licencias });
+  const result = asignarCeldas(funcionarios, bloques, { fechasTomadas });
+  assert.equal(result[0].celdas.filter((c) => c.estado === "tomado").length, 0);
+  assert.deepEqual(resumirFueraPlan({ funcionarios, bloques: result, fechasTomadas }), [
+    {
+      usuarioId: 1,
+      nombre: "Cristhian Vargas",
+      dias: 2,
+      rangos: [{ desde: "2027-01-11", hasta: "2027-01-12", dias: 2 }],
+    },
+  ]);
+});
+
+test("los pagados no llenan celdas si no quedan dias pendientes", () => {
+  const result = asignarCeldas(
+    [{ usuarioId: 1, tomado: 5, pagados: 5, ajustes: 0 }],
+    [{ id: 1, usuarioId: 1, fechaDesde: "2027-01-04", fechaHasta: "2027-01-08", diasPlanificados: 5 }],
+    {
+      licencias: [
+        { id: 10, usuarioId: 1, fechaDesde: "2027-01-04", fechaHasta: "2027-01-08" },
+      ],
+    }
+  );
+  assert.equal(result[0].celdas.length, 5);
+  assert.equal(result[0].celdas.filter((c) => c.estado === "pendiente").length, 0);
+  assert.equal(result[0].celdas.filter((c) => c.estado === "pagado").length, 0);
+});
+
+
+test("la propuesta 2027 no crea bloques que empiecen en 2028", () => {
+  const feriados = [
+    "2027-01-01","2027-01-22","2027-02-08","2027-02-09","2027-03-26",
+    "2027-05-01","2027-05-27","2027-06-21","2027-08-06","2027-11-02","2027-12-25"
+  ];
+  const { bloques } = generarPropuesta({
+    gestion: 2027,
+    funcionarios: [{ usuarioId: 1082, nombre: "Cristhian Vargas", fechaIngreso: "2019-12-01", disponible: 37 }],
+    feriados,
+    planesAnteriores: { 1082: [{ fechaDesde: "2026-10-23", fechaHasta: "2026-10-27" }] },
+    grupos: [],
+  });
+  assert.equal(bloques.reduce((sum, b) => sum + b.diasPlanificados, 0), 37);
+  assert.ok(bloques.every((b) => Number(String(b.fechaDesde).slice(0, 4)) === 2027));
+});
+
+test("un bloque puede empezar en diciembre y terminar en el a?o siguiente", () => {
+  const { bloques } = generarPropuesta({
+    gestion: 2027,
+    funcionarios: [{ usuarioId: 1, nombre: "Prueba", fechaIngreso: "2019-12-01", disponible: 15 }],
+    feriados: ["2027-12-25"],
+    planesAnteriores: { 1: [{ fechaDesde: "2026-12-29", fechaHasta: "2027-01-04" }] },
+    grupos: [],
+  });
+  assert.equal(bloques.length, 1);
+  assert.equal(bloques[0].fechaDesde, "2027-12-29");
+  assert.equal(Number(String(bloques[0].fechaHasta).slice(0, 4)), 2028);
 });

@@ -194,42 +194,132 @@ function antiguedadParaGestion(fechaIngreso, gestion) {
   return calcularAntiguedad(fechaIngreso, referenciaGestion(gestion));
 }
 
-function asignarCeldas(funcionarios = [], bloques = []) {
+function fechasHabiles(desde, hasta, feriados = []) {
+  const off = normalizarFeriados(feriados);
+  const fechas = [];
+  for (const fecha of eachDate(desde, hasta)) {
+    const date = parseDateOnly(fecha);
+    if (date.getUTCDay() === 0 || off.has(fecha)) continue;
+    fechas.push(fecha);
+  }
+  return fechas;
+}
+
+function fechasTomadasPorUsuario({ licencias = [], feriados = [], overrides = new Map() } = {}) {
+  const result = new Map();
+  for (const licencia of licencias) {
+    const usuarioId = Number(licencia.usuarioId);
+    if (!usuarioId) continue;
+    const override = overrides instanceof Map
+      ? overrides.get(Number(licencia.id))
+      : overrides?.[Number(licencia.id)];
+    if (override && override.incluida === false) continue;
+
+    let fechas = fechasHabiles(licencia.fechaDesde, licencia.fechaHasta, feriados);
+    if (override && override.diasComputados != null) {
+      const dias = Math.max(0, Number(override.diasComputados) || 0);
+      if (dias <= 0) continue;
+      if (dias < fechas.length) fechas = fechas.slice(0, Math.ceil(dias));
+    }
+
+    if (!result.has(usuarioId)) result.set(usuarioId, new Set());
+    const set = result.get(usuarioId);
+    for (const fecha of fechas) set.add(fecha);
+  }
+  return result;
+}
+
+function celdasDelBloque(bloque, fechasTomadas, feriados = []) {
+  const tomadas = fechasTomadas || new Set();
+  return fechasHabiles(bloque.fechaDesde, bloque.fechaHasta, feriados).map((fecha) => ({
+    fecha,
+    estado: tomadas.has(fecha) ? "tomado" : "pendiente",
+  }));
+}
+
+function asignarCeldas(funcionarios = [], bloques = [], opciones = {}) {
   const result = bloques.map((bloque) => ({ ...bloque, celdas: [] }));
   const byUser = new Map();
   for (const bloque of result) {
     if (!byUser.has(bloque.usuarioId)) byUser.set(bloque.usuarioId, []);
     byUser.get(bloque.usuarioId).push(bloque);
   }
+  const fechasTomadas = opciones.fechasTomadas || fechasTomadasPorUsuario(opciones);
+  const feriados = opciones.feriados || [];
+
   for (const funcionario of funcionarios) {
     const userBlocks = (byUser.get(funcionario.usuarioId) || []).sort(
       (a, b) =>
         String(a.fechaDesde).localeCompare(String(b.fechaDesde)) ||
         Number(a.id) - Number(b.id)
     );
-    let verdes = Math.max(
-      0,
-      Math.round(
-        (Number(funcionario.tomado) || 0) + Math.max(0, Number(funcionario.ajustes) || 0)
-      )
-    );
+    const tomadas = fechasTomadas.get(Number(funcionario.usuarioId)) || new Set();
     let azules = Math.max(0, Math.round(Number(funcionario.pagados) || 0));
+
     for (const bloque of userBlocks) {
-      const total = Math.max(0, Math.round(Number(bloque.diasPlanificados) || 0));
-      const celdas = [];
-      for (let i = 0; i < total; i++) {
-        if (verdes > 0) {
-          celdas.push("tomado");
-          verdes--;
-        } else if (azules > 0) {
-          celdas.push("pagado");
+      bloque.celdas = celdasDelBloque(bloque, tomadas, feriados);
+      for (const celda of bloque.celdas) {
+        if (azules <= 0) break;
+        if (celda.estado === "pendiente") {
+          celda.estado = "pagado";
           azules--;
-        } else {
-          celdas.push("pendiente");
         }
       }
-      bloque.celdas = celdas;
     }
+  }
+  return result;
+}
+
+function resumirFueraPlan({ funcionarios = [], bloques = [], fechasTomadas } = {}) {
+  const planPorUsuario = new Map();
+  for (const bloque of bloques) {
+    const usuarioId = Number(bloque.usuarioId);
+    if (!planPorUsuario.has(usuarioId)) planPorUsuario.set(usuarioId, new Set());
+    const set = planPorUsuario.get(usuarioId);
+    if (Array.isArray(bloque.celdas) && bloque.celdas.length) {
+      for (const celda of bloque.celdas) set.add(celda.fecha);
+    } else {
+      for (const fecha of fechasHabiles(bloque.fechaDesde, bloque.fechaHasta, [])) {
+        set.add(fecha);
+      }
+    }
+  }
+
+  const result = [];
+  for (const funcionario of funcionarios) {
+    const usuarioId = Number(funcionario.usuarioId);
+    const tomadas = fechasTomadas?.get(usuarioId) || new Set();
+    const planificadas = planPorUsuario.get(usuarioId) || new Set();
+    const fuera = Array.from(tomadas).filter((fecha) => !planificadas.has(fecha)).sort();
+    if (fuera.length === 0) continue;
+
+    const rangos = [];
+    let desde = null;
+    let hasta = null;
+    let dias = 0;
+    for (const fecha of fuera) {
+      if (!desde) {
+        desde = fecha;
+        hasta = fecha;
+        dias = 1;
+      } else if (fecha === addDays(hasta, 1)) {
+        hasta = fecha;
+        dias++;
+      } else {
+        rangos.push({ desde, hasta, dias });
+        desde = fecha;
+        hasta = fecha;
+        dias = 1;
+      }
+    }
+    if (desde) rangos.push({ desde, hasta, dias });
+
+    result.push({
+      usuarioId,
+      nombre: funcionario.nombre || "",
+      dias: fuera.length,
+      rangos,
+    });
   }
   return result;
 }
@@ -405,6 +495,25 @@ function detectarConflictos({ bloques = [], licencias = [], grupos = [], feriado
   return conflictos;
 }
 
+function evaluarLimitePlanificacion({
+  saldoCierre = 0,
+  planificadoActual = 0,
+  diasExistentes = 0,
+  diasNuevos = 0,
+} = {}) {
+  const limite = Math.max(0, round2(saldoCierre));
+  const actual = round2(planificadoActual);
+  const propuesto = round2(actual - round2(diasExistentes) + round2(diasNuevos));
+  return {
+    limite,
+    planificadoActual: actual,
+    propuesto,
+    excede: propuesto > limite,
+    aumenta: propuesto > actual,
+    bloqueado: propuesto > actual && propuesto > limite,
+  };
+}
+
 function generarPropuesta({
   gestion,
   funcionarios = [],
@@ -414,11 +523,12 @@ function generarPropuesta({
   maxBlock = 15,
 }) {
   const off = normalizarFeriados(feriados);
+  const year = Number(gestion);
   const bloques = [];
 
   funcionarios.forEach((funcionario, index) => {
     if (!funcionario.fechaIngreso) return;
-    let remaining = round2(funcionario.disponible);
+    let remaining = round2(funcionario.saldoCierre ?? funcionario.disponible);
     if (remaining <= 0) return;
 
     const usuarioId = Number(funcionario.usuarioId);
@@ -427,18 +537,24 @@ function generarPropuesta({
       .slice()
       .sort((a, b) => String(a.fechaDesde).localeCompare(String(b.fechaDesde)));
 
-    let starts = previos.map((bloque) => addYears(bloque.fechaDesde, 1));
-    if (starts.length === 0) {
-      const month = (index % 12) + 1;
-      starts = [firstBusinessDayOfMonth(gestion, month, off)];
+    const preferred = previos
+      .map((bloque) => addYears(bloque.fechaDesde, 1))
+      .filter((start) => Number(String(start).slice(0, 4)) === year);
+
+    const offset = Number(funcionario.orden ?? index) % 12;
+    const monthly = [];
+    for (let i = 0; i < 12; i++) {
+      const month = ((offset + i) % 12) + 1;
+      monthly.push(firstBusinessDayOfMonth(year, month, off));
     }
+    const starts = Array.from(new Set([...preferred, ...monthly]));
 
     const agregar = (block) => {
       if (!block) return;
       bloques.push({
         usuarioId,
         nombre: funcionario.nombre || "",
-        gestion: Number(gestion),
+        gestion: year,
         fechaDesde: block.fechaDesde,
         fechaHasta: block.fechaHasta,
         diasPlanificados: block.dias,
@@ -450,26 +566,13 @@ function generarPropuesta({
 
     for (const start of starts) {
       if (remaining <= 0) break;
+      if (Number(String(start).slice(0, 4)) !== year) continue;
       const target = Math.min(maxBlock, remaining);
       const block = findFreeStart(start, target, existentes, off);
       if (!block) continue;
+      if (Number(String(block.fechaDesde).slice(0, 4)) !== year) continue;
       agregar(block);
       remaining = round2(remaining - block.dias);
-    }
-
-    let extraStart =
-      existentes.length > 0
-        ? addDays(existentes[existentes.length - 1].fechaHasta, 30)
-        : firstBusinessDayOfMonth(gestion, 1, off);
-    let guard = 0;
-    while (remaining > 0 && guard < 12) {
-      const target = Math.min(maxBlock, remaining);
-      const block = findFreeStart(extraStart, target, existentes, off);
-      if (!block) break;
-      agregar(block);
-      remaining = round2(remaining - block.dias);
-      extraStart = addDays(block.fechaHasta, 30);
-      guard++;
     }
   });
 
@@ -495,6 +598,9 @@ module.exports = {
   diasCorrespondenPorFecha,
   eachDate,
   endOfYear,
+  evaluarLimitePlanificacion,
+  fechasHabiles,
+  fechasTomadasPorUsuario,
   findFreeStart,
   firstBusinessDayOfMonth,
   formatDate,
@@ -505,6 +611,7 @@ module.exports = {
   parseDateOnly,
   rangoSolapado,
   referenciaGestion,
+  resumirFueraPlan,
   round2,
   solapamientoDiasHabiles,
   startOfYear,
