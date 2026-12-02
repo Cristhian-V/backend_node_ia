@@ -1,4 +1,7 @@
-const { isValidReferenciaCliente } = require("./transbel_excepciones_core");
+const {
+  isValidReferenciaCliente,
+  isAnticipada,
+} = require("./transbel_excepciones_core");
 
 function cleanReferencia(value) {
   return value == null ? "" : String(value).replace(/\s+/g, " ").trim();
@@ -17,6 +20,19 @@ function normalizeText(value) {
     .replace(/[\u0300-\u036f]/g, "");
 }
 
+function fmtDate(value) {
+  if (!value) return "";
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return "";
+  const dd = String(d.getUTCDate()).padStart(2, "0");
+  const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+  return `${dd}/${mm}/${d.getUTCFullYear()}`;
+}
+
+function isCanalVerde(value) {
+  return normalizeText(value).toUpperCase().includes("VERDE");
+}
+
 function pendingReason(op) {
   const reasons = [];
   const referencia = cleanReferencia(op.ReferenciaCliente);
@@ -33,6 +49,65 @@ function pendingReason(op) {
     if (!op.FechaLevante) reasons.push("Sin fecha de canal/levante");
   }
   return reasons;
+}
+
+/**
+ * Motivos por los que una operación pendiente no puede armarse con los eventos
+ * del CLICK. `op` usa los nombres del query de eventos (FechaValidacion,
+ * PagoTributos, FechaCanal, Imagen, FechaAutorizacion, FechaPaseSalida).
+ */
+function eventPendingReasons(op) {
+  const reasons = [];
+  const referencia = cleanReferencia(op.referenciaCliente);
+  if (!referencia) {
+    reasons.push("Sin referencia de cliente (ENTREGA)");
+  } else if (!isValidReferenciaCliente(referencia)) {
+    reasons.push("Referencia de cliente inválida (debe ser 180XXXXXX)");
+  }
+  if (!op.fechaValidacion) {
+    reasons.push("Sin fecha de aceptación de declaración");
+  }
+  if (!op.pagoTributos) {
+    reasons.push("Sin fecha de pago de tributos");
+  }
+
+  if (!op.fechaCanal) {
+    reasons.push(
+      op.NroRegistro ? "Sin fecha de canal/levante" : "Sin datos de CLICK (checkpoints)"
+    );
+  } else if (!isCanalVerde(op.canal)) {
+    if (isAnticipada(op.patronId)) {
+      if (!op.fechaPaseSalida) reasons.push("Sin fecha de pase de salida");
+    } else if (!op.fechaAutorizacion) {
+      reasons.push("Sin fecha de autorización de levante");
+    }
+  }
+  return reasons;
+}
+
+/**
+ * Arma el registro TransbelData con el mapping normal vs anticipada.
+ * `op` acepta los nombres de los eventos del CLICK.
+ */
+function buildTransbelRecord(op) {
+  const verde = isCanalVerde(op.canal);
+  const fetlaa = verde
+    ? op.fechaCanal
+    : isAnticipada(op.patronId)
+      ? op.fechaPaseSalida
+      : op.fechaAutorizacion;
+
+  return {
+    ENTREGA: cleanReferencia(op.referenciaCliente),
+    FLIBER: fmtDate(op.fechaValidacion),
+    FULTDOC: fmtDate(op.fechaValidacion),
+    FNACIONAL: fmtDate(op.pagoTributos),
+    FETLAA: fmtDate(fetlaa),
+    CODEXC_AA: op.excepcionAA || "",
+    FETL_TL: "",
+    FENTCDP: "",
+    CODEXC_TL: "",
+  };
 }
 
 function isClickRelatedMotivo(motivo) {
@@ -87,7 +162,12 @@ function selectProcessablePendientes(pendientes, operacionIds) {
 
 module.exports = {
   cleanReferencia,
+  normalizeText,
+  fmtDate,
+  isCanalVerde,
   pendingReason,
+  eventPendingReasons,
+  buildTransbelRecord,
   isClickRelatedMotivo,
   splitIgnorados,
   selectProcessablePendientes,

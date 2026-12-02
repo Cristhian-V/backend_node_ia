@@ -177,9 +177,28 @@ async function processClickOperations(ops) {
   return results;
 }
 
+/**
+ * Dado un conjunto de operaciones con sus eventos, devuelve las que no tienen
+ * el evento DETERMINACION DE CANAL. Cubre tanto "sin fila en OperacionClick"
+ * como "fila sin el evento de canal": en ambos casos FechaCanal viene vacío.
+ */
+function selectMissingCanal(rows) {
+  return (Array.isArray(rows) ? rows : []).filter(
+    (row) => !row || !row.FechaCanal
+  );
+}
+
+/** Scrapea una operación puntual reutilizando el footprint legacy. */
+async function scrapeOperacion(op) {
+  const pool = await getPool();
+  return scrapeAndStore(pool, op);
+}
+
 module.exports = {
   findPendingClickOperations,
   backfillClickOperations,
   processClickOperations,
   scrapeAndStore,
+  selectMissingCanal,
+  scrapeOperacion,
 };

@@ -2,6 +2,7 @@ const { getPool, sql } = require("../db_sqlserver");
 const pg = require("../db");
 const {
   cleanReferencia,
+  fmtDate,
   pendingReason,
   isClickRelatedMotivo,
   selectProcessablePendientes,
@@ -14,15 +15,6 @@ const APP_KEY = process.env.TRANSBEL_APP_KEY || "";
 const PROV3PL = process.env.TRANSBEL_PROV3PL || "CUMBRE";
 const EXTYPE = process.env.TRANSBEL_EXTYPE || "AA";
 const DEFAULT_LIMIT = parseInt(process.env.TRANSBEL_SYNC_LIMIT || "200", 10);
-
-function fmtDate(value) {
-  if (!value) return "";
-  const d = value instanceof Date ? value : new Date(value);
-  if (isNaN(d.getTime())) return "";
-  const dd = String(d.getUTCDate()).padStart(2, "0");
-  const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
-  return `${dd}/${mm}/${d.getUTCFullYear()}`;
-}
 
 function buildRecord(op) {
   return {
@@ -91,6 +83,57 @@ async function findPendingFromInteggre(limit = DEFAULT_LIMIT) {
     FechaLevante:
       op.Imagen === "img/verde.jpg" ? op.FechaCanal : op.FechaAutorizacion,
   }));
+}
+
+/**
+ * Lee una operación y sus hitos directamente de los eventos del CLICK.
+ * No usa los campos de presentación del SP (ambiguos para PatronId=3).
+ */
+async function findOperacionEvents(operacionId) {
+  const pool = await getPool();
+  const request = pool.request();
+  request.input("operacionId", sql.Int, operacionId);
+  const result = await request.query(`
+    SELECT TOP 1
+      c.OperacionId,
+      c.ReferenciaCliente,
+      c.Gestion,
+      c.RecintoId,
+      c.NroDUI,
+      c.PatronId,
+      oc.NroRegistro,
+      MAX(CASE WHEN e.Tipo = 'ACEPTACION DE DECLARACION' THEN e.Fecha END) AS FechaValidacion,
+      MAX(CASE WHEN e.Tipo = 'PAGO DE TRIBUTOS' THEN e.Fecha END) AS PagoTributos,
+      MAX(CASE WHEN e.Tipo = 'DETERMINACION DE CANAL' THEN e.Fecha END) AS FechaCanal,
+      MAX(CASE WHEN e.Tipo = 'DETERMINACION DE CANAL' THEN e.Imagen END) AS Imagen,
+      MAX(CASE WHEN e.Tipo = 'AUTORIZACION DE LEVANTE' THEN e.Fecha END) AS FechaAutorizacion,
+      MAX(CASE WHEN e.Tipo = 'EMISION DEL PASE DE SALIDA' THEN e.Fecha END) AS FechaPaseSalida,
+      (
+        SELECT TOP 1 r.ExcepcionId
+        FROM dbo.CME_RegistroExcepciones r WITH(NOLOCK)
+        WHERE r.OperacionId = c.OperacionId
+          AND r.Activo = 1
+          AND r.ExcepcionId LIKE 'AA%'
+        ORDER BY r.FechaReg DESC
+      ) AS ExcepcionAA
+    FROM dbo.CME_Operacion c WITH(NOLOCK)
+    LEFT JOIN dbo.OperacionClick oc WITH(NOLOCK)
+      ON oc.Gestion = c.Gestion
+      AND oc.Aduana = c.RecintoId
+      AND oc.Numero = TRY_CONVERT(INT, c.NroDUI)
+    LEFT JOIN dbo.EventoClick e WITH(NOLOCK) ON e.NroRegistro = oc.NroRegistro
+    WHERE c.OperacionId = @operacionId
+    GROUP BY c.OperacionId, c.ReferenciaCliente, c.Gestion, c.RecintoId, c.NroDUI, c.PatronId, oc.NroRegistro
+  `);
+  return result.recordset[0] || null;
+}
+
+async function getSyncState(operacionId) {
+  const res = await pg.query(
+    "SELECT enviado FROM core.transbel_sync WHERE operacion_id = $1",
+    [operacionId]
+  );
+  return { enviado: res.rows[0] ? res.rows[0].enviado === true : false };
 }
 
 async function getSentOperacionIds() {
@@ -210,6 +253,10 @@ module.exports = {
   listPendientes,
   sincronizar,
   findPendingFromInteggre,
+  findOperacionEvents,
+  getSyncState,
+  sendToWorkato,
+  saveResult,
   buildRecord,
   fmtDate,
   pendingReason,

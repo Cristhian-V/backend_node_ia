@@ -10,12 +10,18 @@ const {
   requiereExcepcion,
   buildAuditPayload,
 } = require("./transbel_excepciones_core");
-const { splitIgnorados } = require("./transbel_sync_core");
+const {
+  splitIgnorados,
+  buildTransbelRecord,
+  eventPendingReasons,
+} = require("./transbel_sync_core");
 const {
   getIgnoredOperacionIds,
   ignorar,
   restaurar,
 } = require("./transbel_ignorados");
+const transbelSync = require("./transbel_sync");
+const clickBackfill = require("./click_backfill");
 
 const CLIENTE_ID = parseInt(process.env.TRANSBEL_CLIENTE_ID || "1047", 10);
 
@@ -443,22 +449,59 @@ async function actualizarReferencia({ operacionId, referenciaCliente, usuario })
   }
 }
 
-async function procesarPendiente({ operacionId, usuario }) {
+function normalizeEvents(raw) {
+  if (!raw) return null;
+  return {
+    OperacionId: raw.OperacionId,
+    NroRegistro: raw.NroRegistro || null,
+    referenciaCliente: raw.ReferenciaCliente,
+    fechaValidacion: raw.FechaValidacion,
+    pagoTributos: raw.PagoTributos,
+    fechaCanal: raw.FechaCanal,
+    canal: raw.Imagen,
+    fechaAutorizacion: raw.FechaAutorizacion,
+    fechaPaseSalida: raw.FechaPaseSalida,
+    patronId: raw.PatronId,
+    excepcionAA: raw.ExcepcionAA,
+    gestion: raw.Gestion,
+    recintoId: raw.RecintoId,
+    nroDui: raw.NroDUI,
+  };
+}
+
+async function procesarPendiente({ operacionId, usuario, deps = {} }) {
   const opId = Number.parseInt(operacionId, 10);
   if (!Number.isInteger(opId) || opId <= 0) {
     throw new TransbelExcepcionError("operacionId invalido", 400);
   }
 
+  const d = {
+    listPendientes,
+    findOperacionEvents: transbelSync.findOperacionEvents,
+    getSyncState: transbelSync.getSyncState,
+    sendToWorkato: transbelSync.sendToWorkato,
+    saveResult: transbelSync.saveResult,
+    scrapeOperacion: clickBackfill.scrapeOperacion,
+    finalizarExcepcion,
+    recordAudit,
+    ...deps,
+  };
+
+  let row = null;
+  let events = null;
+  let scrape = null;
+  let esAnticipada = false;
+
   try {
-    const pendientes = await listPendientes();
-    const row = pendientes.find((p) => p.operacionId === opId);
+    const pendientes = await d.listPendientes();
+    row = pendientes.find((p) => p.operacionId === opId);
     if (!row) {
       throw new TransbelExcepcionError(
         "La operacion no figura en excepciones pendientes",
         404
       );
     }
-    const esAnticipada = isAnticipada(row.patronId);
+    esAnticipada = isAnticipada(row.patronId);
     if (requiereExcepcion(row.requiereEx, row.excepcionId)) {
       throw new TransbelExcepcionError(
         "Debe asignar una excepcion antes de procesar (RequiereEx = SI)",
@@ -466,26 +509,77 @@ async function procesarPendiente({ operacionId, usuario }) {
       );
     }
 
-    const finalizado = await finalizarExcepcion({
+    let raw = await d.findOperacionEvents(opId);
+    if (!raw) {
+      throw new TransbelExcepcionError("Operacion no encontrada", 404);
+    }
+    events = normalizeEvents(raw);
+    if (events.patronId != null) {
+      esAnticipada = isAnticipada(events.patronId);
+    }
+
+    if (!events.fechaCanal) {
+      const result = await d.scrapeOperacion({
+        OperacionId: events.OperacionId,
+        Gestion: events.gestion,
+        RecintoId: events.recintoId,
+        NroDUI: events.nroDui,
+      });
+      scrape = result;
+      if (!result || !result.ok) {
+        throw new TransbelExcepcionError(
+          "No se pudo completar el canal desde el CLICK: " +
+            ((result && result.error) || "error desconocido"),
+          502
+        );
+      }
+      raw = await d.findOperacionEvents(opId);
+      events = normalizeEvents(raw);
+      if (events && events.patronId != null) {
+        esAnticipada = isAnticipada(events.patronId);
+      }
+      if (!events || !events.fechaCanal) {
+        throw new TransbelExcepcionError(
+          "El CLICK no devolvio el canal; la operacion queda pendiente",
+          409
+        );
+      }
+    }
+
+    const reasons = eventPendingReasons(events);
+    if (reasons.length) {
+      throw new TransbelExcepcionError(
+        "Datos incompletos: " + reasons.join(" · "),
+        409
+      );
+    }
+
+    const record = buildTransbelRecord(events);
+
+    const sync = await d.getSyncState(opId);
+    let yaEnviado = false;
+    if (sync.enviado) {
+      yaEnviado = true;
+    } else {
+      await d.sendToWorkato([record]);
+      await d.saveResult(opId, record.ENTREGA, record, "enviado", null);
+    }
+
+    const finalizado = await d.finalizarExcepcion({
       operacionId: opId,
       diferencia: row.diferencia,
       excepcionId: row.excepcionId,
       usuario,
     });
 
-    await recordAudit({
+    await d.recordAudit({
       operacionId: opId,
       excepcionId: row.excepcionId,
-      accion: "procesar",
+      accion: "sincronizar",
       resultado: "ok",
       estadoId: finalizado.estadoId,
       usuario,
-      payload: {
-        diferencia: row.diferencia,
-        finalizado: finalizado.finalizado,
-        yaFinalizado: finalizado.yaFinalizado,
-        esAnticipada,
-      },
+      payload: { record, yaEnviado, scrape },
     });
 
     return {
@@ -494,23 +588,29 @@ async function procesarPendiente({ operacionId, usuario }) {
       finalizado: finalizado.finalizado,
       yaFinalizado: finalizado.yaFinalizado,
       esAnticipada,
+      enviado: true,
+      yaEnviado,
+      scrape: scrape
+        ? { ok: Boolean(scrape.ok), canal: events.canal || null }
+        : null,
     };
   } catch (err) {
-    await recordAudit({
+    await d.recordAudit({
       operacionId: opId,
-      accion: "procesar",
+      excepcionId: row ? row.excepcionId : null,
+      accion: "sincronizar",
       resultado: "error",
       usuario,
       motivo: err.message,
       payload: buildAuditPayload({
         operacionId: opId,
-        accion: "procesar",
+        accion: "sincronizar",
         motivo: err.message,
       }),
     });
     if (err instanceof TransbelExcepcionError) throw err;
     throw new TransbelExcepcionError(
-      "Error al procesar la operacion: " + err.message,
+      "Error al sincronizar la operacion: " + err.message,
       500
     );
   }
