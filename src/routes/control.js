@@ -204,14 +204,62 @@ router.patch("/operaciones/:id", authMiddleware, requireControl, async (req, res
 
 router.get("/resultado", authMiddleware, requireControl, async (req, res) => {
   try {
-    const limit = Math.min(Math.max(parseInt(req.query.limit || "1000", 10) || 1000, 1), 5000);
+    const page = Math.max(parseInt(req.query.page || "1", 10) || 1, 1);
+    const size = Math.min(
+      Math.max(parseInt(req.query.size || req.query.limit || "50", 10) || 50, 1),
+      200
+    );
+    const vista =
+      req.query.vista === "historial"
+        ? "historial"
+        : req.query.vista === "pendientes"
+        ? "pendientes"
+        : null;
+
     const { where, params } = buildFilters(req.query);
+
+    const countResult = await pool.query(
+      `SELECT
+         COUNT(*) FILTER (WHERE o.estado IS NULL OR o.estado <> 'CONCLUIDO') AS pendientes,
+         COUNT(*) FILTER (WHERE o.estado = 'CONCLUIDO') AS historial
+       FROM core.control_operaciones o
+       LEFT JOIN core.control_clientes c ON c.nit = o.nit_importador
+       ${where}`,
+      params
+    );
+    const counts = {
+      pendientes: parseInt(countResult.rows[0].pendientes, 10),
+      historial: parseInt(countResult.rows[0].historial, 10),
+    };
+
+    let vistaWhere = where;
+    if (vista) {
+      const condicion =
+        vista === "historial"
+          ? "o.estado = 'CONCLUIDO'"
+          : "(o.estado IS NULL OR o.estado <> 'CONCLUIDO')";
+      vistaWhere = where ? `${where} AND ${condicion}` : `WHERE ${condicion}`;
+    }
+
+    const total =
+      vista === "historial"
+        ? counts.historial
+        : vista === "pendientes"
+        ? counts.pendientes
+        : counts.pendientes + counts.historial;
+
     const result = await pool.query(
-      `${OPERACION_SELECT} ${where} ORDER BY o.aduana ASC NULLS LAST, COALESCE(c.nombre, o.razon_social_importador) ASC NULLS LAST, o.fecha_pago DESC NULLS LAST, o.id ASC LIMIT $${params.length + 1}`,
-      [...params, limit]
+      `${OPERACION_SELECT} ${vistaWhere} ORDER BY o.aduana ASC NULLS LAST, COALESCE(c.nombre, o.razon_social_importador) ASC NULLS LAST, o.fecha_pago DESC NULLS LAST, o.id ASC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, size, (page - 1) * size]
     );
     const data = result.rows.map(mapRow).map((row) => enriquecerResultado(row));
-    return res.json({ total: data.length, data });
+    return res.json({
+      data,
+      total,
+      page,
+      pages: Math.max(Math.ceil(total / size), 1),
+      counts,
+    });
   } catch (err) {
     console.error("control/resultado error:", err);
     return res.status(500).json({ detail: "Error interno: " + err.message });
