@@ -78,6 +78,12 @@ test("el upsert es idempotente por dim y preserva los campos curados", async () 
   assert.ok(!/observaciones\s*=/.test(updateClause), "no pisa observaciones");
   assert.ok(!/planillado\s*=/.test(updateClause), "no pisa planillado");
   assert.ok(/liquidador = COALESCE/.test(updateClause), "rellena liquidador solo si está vacío");
+  assert.ok(
+    /estado = CASE\s+WHEN control_operaciones\.estado = 'CONCLUIDO' THEN control_operaciones\.estado\s+ELSE EXCLUDED\.estado END/.test(
+      updateClause
+    ),
+    "conserva un estado CONCLUIDO (cierre manual) al re-importar"
+  );
 });
 
 test("enriquece planilla y liquidador desde Integgre (match y no-match)", async () => {

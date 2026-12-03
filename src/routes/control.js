@@ -145,6 +145,7 @@ const CURATED_FIELDS = [
   "planillador",
   "canal",
   "fecha_regularizacion",
+  "estado",
   "observaciones",
 ];
 
@@ -174,6 +175,8 @@ router.patch("/operaciones/:id", authMiddleware, requireControl, async (req, res
         if (value != null && Number.isNaN(value)) value = null;
       } else if (field === "fecha_regularizacion") {
         value = parseDate(value);
+      } else if (field === "estado") {
+        value = value === "" || value == null ? null : String(value).trim().toUpperCase().slice(0, 50);
       } else if (value === "") {
         value = null;
       }
@@ -204,7 +207,7 @@ router.get("/resultado", authMiddleware, requireControl, async (req, res) => {
     const limit = Math.min(Math.max(parseInt(req.query.limit || "1000", 10) || 1000, 1), 5000);
     const { where, params } = buildFilters(req.query);
     const result = await pool.query(
-      `${OPERACION_SELECT} ${where} ORDER BY o.fecha_pago DESC NULLS LAST, o.aduana ASC NULLS LAST, o.id ASC LIMIT $${params.length + 1}`,
+      `${OPERACION_SELECT} ${where} ORDER BY o.aduana ASC NULLS LAST, COALESCE(c.nombre, o.razon_social_importador) ASC NULLS LAST, o.fecha_pago DESC NULLS LAST, o.id ASC LIMIT $${params.length + 1}`,
       [...params, limit]
     );
     const data = result.rows.map(mapRow).map((row) => enriquecerResultado(row));

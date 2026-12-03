@@ -287,7 +287,9 @@ async function upsertOperacion(client, op, meta) {
        aduana_codigo = EXCLUDED.aduana_codigo,
        aduana_descripcion = EXCLUDED.aduana_descripcion,
        fecha_aceptacion = EXCLUDED.fecha_aceptacion,
-       estado = EXCLUDED.estado,
+       estado = CASE
+         WHEN control_operaciones.estado = 'CONCLUIDO' THEN control_operaciones.estado
+         ELSE EXCLUDED.estado END,
        nit_declarante = EXCLUDED.nit_declarante,
        razon_social_declarante = EXCLUDED.razon_social_declarante,
        nro_referencia = EXCLUDED.nro_referencia,

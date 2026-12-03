@@ -62,6 +62,15 @@ function todayYMD(today = new Date()) {
   return [today.getFullYear(), today.getMonth() + 1, today.getDate()];
 }
 
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+/** Días naturales entre dos fechas (solo fecha, sin horas). */
+function diasCalendario(start, end) {
+  const a = Date.UTC(start[0], start[1] - 1, start[2]);
+  const b = Date.UTC(end[0], end[1] - 1, end[2]);
+  return Math.round((b - a) / MS_PER_DAY);
+}
+
 /** Categoría A-K según el total de ítems (bandas del Excel). */
 function categoriaPorItems(total) {
   const n = Number(total);
@@ -87,7 +96,7 @@ function mesLabel(fechaPago) {
 }
 
 /**
- * Días transcurridos a hoy (30/360) para regímenes con plazo de regularización (IMA 4 / IMI 4).
+ * Días naturales transcurridos a hoy para regímenes con plazo de regularización (IMA 4 / IMI 4).
  * Sin fecha de regularización → días transcurridos; con fecha → "Regularizada"; otro régimen → "N/A".
  */
 function calcDias(regimen, fechaCanal, fechaRegularizacion, today = new Date()) {
@@ -95,11 +104,11 @@ function calcDias(regimen, fechaCanal, fechaRegularizacion, today = new Date()) 
   if (fechaRegularizacion) return "Regularizada";
   const start = parseYMD(fechaCanal);
   if (!start) return "S/F";
-  return days360(start, todayYMD(today));
+  return diasCalendario(start, todayYMD(today));
 }
 
 /**
- * Cancelación de plazo (30/360) para regímenes EX 2 / IM 5.
+ * Cancelación de plazo para regímenes EX 2 / IM 5 (días naturales).
  * Sin fecha de canal → "S/F"; sin fecha de regularización → días transcurridos; con fecha → "Cancelada".
  */
 function calcCancelPlazo(regimen, fechaCanal, fechaRegularizacion, today = new Date()) {
@@ -108,7 +117,7 @@ function calcCancelPlazo(regimen, fechaCanal, fechaRegularizacion, today = new D
   if (fechaRegularizacion) return "Cancelada";
   const start = parseYMD(fechaCanal);
   if (!start) return "S/F";
-  return days360(start, todayYMD(today));
+  return diasCalendario(start, todayYMD(today));
 }
 
 const PLAZO_REGULARIZACION_DIAS = 20;
@@ -135,12 +144,12 @@ function fechaLimite(fechaCanal) {
 
 /**
  * Color del semáforo de días para IMA 4 / IMI 4 según los días transcurridos
- * desde el canal: verde < 10, amarillo 10–15, rojo > 15. null en otros casos.
+ * desde el canal: verde ≤ 10, amarillo 11–15, rojo 16–20 (y más). null en otros casos.
  */
 function colorSemaforo(regimen, dias) {
-  if (regimen !== "IMA 4" && regimen !== "IMI 4") return null;
+  if (!esRegularizable(regimen)) return null;
   if (typeof dias !== "number") return null;
-  if (dias < 10) return "verde";
+  if (dias <= 10) return "verde";
   if (dias <= 15) return "amarillo";
   return "rojo";
 }
@@ -163,6 +172,7 @@ function enriquecerResultado(row, today = new Date()) {
 
 module.exports = {
   days360,
+  diasCalendario,
   parseYMD,
   categoriaPorItems,
   mesLabel,

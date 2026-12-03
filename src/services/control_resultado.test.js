@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   days360,
+  diasCalendario,
   categoriaPorItems,
   mesLabel,
   calcDias,
@@ -40,14 +41,23 @@ test("days360 método US", () => {
   assert.equal(days360([2024, 1, 1], [2025, 1, 1]), 360);
 });
 
+test("diasCalendario cuenta días naturales", () => {
+  assert.equal(diasCalendario([2026, 1, 31], [2026, 2, 28]), 28);
+  assert.equal(diasCalendario([2026, 2, 28], [2026, 3, 31]), 31);
+  assert.equal(diasCalendario([2026, 10, 1], [2026, 10, 20]), 19);
+  assert.equal(diasCalendario([2026, 12, 31], [2027, 1, 1]), 1);
+});
+
 const TODAY = new Date(2026, 9, 20); // 2026-10-20
 
-test("calcDias: regímenes IMA 4 / IMI 4", () => {
+test("calcDias: regímenes IMA 4 / IMI 4 (días naturales)", () => {
   assert.equal(calcDias("IM 4", "2026-10-01", null, TODAY), "N/A");
   assert.equal(calcDias("IMA 4", "2026-10-01", null, TODAY), 19);
   assert.equal(calcDias("IMA 4", "2026-10-01", "2026-10-10", TODAY), "Regularizada");
   assert.equal(calcDias("IMI 4", "2026-10-01", null, TODAY), 19);
   assert.equal(calcDias("IMA 4", null, null, TODAY), "S/F");
+  // Diferencia con 30/360: Jan 31 → Feb 28 son 28 días naturales (antes 30).
+  assert.equal(calcDias("IMA 4", "2026-01-31", null, new Date(2026, 1, 28)), 28);
 });
 
 test("calcCancelPlazo: regímenes EX 2 / IM 5", () => {
@@ -63,13 +73,15 @@ test("fechaLimite = fecha de canal + 20 días", () => {
   assert.equal(fechaLimite(null), null);
 });
 
-test("colorSemaforo para IMA 4 / IMI 4 (verde <10, amarillo 10-15, rojo >15)", () => {
+test("colorSemaforo para IMA 4 / IMI 4 (verde ≤10, amarillo 11-15, rojo 16-20+)", () => {
+  assert.equal(colorSemaforo("IMA 4", 0), "verde");
   assert.equal(colorSemaforo("IMA 4", 5), "verde");
-  assert.equal(colorSemaforo("IMA 4", 9), "verde");
-  assert.equal(colorSemaforo("IMA 4", 10), "amarillo");
+  assert.equal(colorSemaforo("IMA 4", 10), "verde");
+  assert.equal(colorSemaforo("IMA 4", 11), "amarillo");
   assert.equal(colorSemaforo("IMA 4", 15), "amarillo");
   assert.equal(colorSemaforo("IMA 4", 16), "rojo");
   assert.equal(colorSemaforo("IMI 4", 20), "rojo");
+  assert.equal(colorSemaforo("IMI 4", 45), "rojo");
   assert.equal(colorSemaforo("IM 4", 5), null);
   assert.equal(colorSemaforo("IMA 4", "Regularizada"), null);
 });
